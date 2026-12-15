@@ -4,7 +4,7 @@ global.ExcelJS = require('exceljs');
 global.XLSX = require('xlsx');
 Object.assign(global, require('./form-builder.js'));
 global.document = { getElementById: () => ({ classList: { toggle() {} } }), addEventListener() {} };
-vm.runInThisContext(fs.readFileSync('./paste.js', 'utf8') + ';global.ps_copyRow=ps_copyRow;global.ps_t={ps_addFiles,applyDel:f=>ps_applyDel(f),ps_resort,ps_move:(i,d)=>ps_move(i,d),ps_setOrder,ps_build,mode:m=>{ps_mode=m},ps_fillPlan,stackChecks:()=>ps_stackChecks(),files:()=>ps_files,set:async(b,o)=>{ps_orgs=o;ps_files=[];ps_mode="stack";await ps_rebase();if(b)await ps_addFiles([{name:b.name+".xlsx",arrayBuffer:async()=>b.buf}])}}');
+vm.runInThisContext(fs.readFileSync('./paste.js', 'utf8') + ';global.ps_copyRow=ps_copyRow;global.ps_t={ps_addFiles,ready:p=>{ps_ready=p},orgs:o=>{ps_orgs=o},applyDel:f=>ps_applyDel(f),ps_resort,ps_move:(i,d)=>ps_move(i,d),ps_setOrder,ps_build,mode:m=>{ps_mode=m},ps_fillPlan,stackChecks:()=>ps_stackChecks(),files:()=>ps_files,set:async(b,o)=>{ps_orgs=o;ps_files=[];ps_mode="stack";await ps_rebase();if(b)await ps_addFiles([{name:b.name+".xlsx",arrayBuffer:async()=>b.buf}])}}');
 
 const name = '(空白)02-非營業-115協商彙總表-委員會審查結果';
 const buf = fs.readFileSync(`forms/${name}.xlsx`);
@@ -254,5 +254,28 @@ async function filled(rows) {
     assert.deepStrictEqual(await build(), [F[1], F[0], F[2]], '手動下移後整份排在後面');
     ps_t.ps_resort();
     assert.deepStrictEqual(await build(), [F[0], F[1], F[2]], '依清單重排後恢復');
+
+    // 「合計」在資料下面：版面那份的資料不重複、其他檔案的資料不漏貼；表頭下的欄號列留著
+    const bottom = rows => two([...rows, ['合計', 9, 9], ['註：請填千元']]);
+    const tail = '註：請填千元';
+    await ps_t.set(null, orgs);
+    await ps_t.ps_addFiles([asFile(F[1] + '.xlsx', await bottom([[F[1], 2, 2]])), asFile(F[0] + '.xlsx', await bottom([[F[0], 1, 1], ['(一)甲', 1, 1]]))]);
+    assert.deepStrictEqual(await build(), [F[0], '(一)甲', F[1], tail], '合計在下面的基金表');
+    for (const tpl of [false, true]) {
+        await ps_t.set(null, orgs);
+        await ps_t.ps_addFiles([...(tpl ? [asFile('空白範本.xlsx', await bottom([['ＯＯ計畫', '', ''], ['一般行政', '', '']]))] : []), asFile(F[0] + '.xlsx', await bottom([['甲計畫', 1, 1], ['一般行政', 2, 2]])), asFile(F[1] + '.xlsx', await bottom([['乙計畫', 3, 3]]))]);
+        assert.deepStrictEqual(await build(), ['甲計畫', '一般行政', '乙計畫', tail], `合計在下面的一般調查表（${tpl ? '有' : '沒有'}範本）`);
+    }
+    const numbered = n => two([['(1)', '(2)', '(3)'], ['合計', 9, 9], [n, 1, 1]]);
+    await ps_t.set(null, orgs);
+    await ps_t.ps_addFiles([asFile(F[0] + '.xlsx', await numbered('甲計畫')), asFile(F[1] + '.xlsx', await numbered('乙計畫'))]);
+    assert.deepStrictEqual(await build(), ['(1)', '甲計畫', '乙計畫'], '欄號列不是資料');
+
+    // 機關清單還沒載入就拖入檔案：等清單到了才認機關
+    await ps_t.set(null, { sortOrder: [], aliasMap: {} });
+    let arrive; ps_t.ready(new Promise(r => { arrive = r; }).then(() => ps_t.orgs(orgs)));
+    const early = ps_t.ps_addFiles([asFile(F[1] + '.xlsx', await two([[F[1], 2, 2]])), asFile(F[0] + '.xlsx', await two([[F[0], 1, 1]]))]);
+    await new Promise(r => setTimeout(r, 100)); arrive(); await early;
+    assert.deepStrictEqual(await build(), [F[0], F[1]], '清單晚到也照標準順序');
     console.log('paste: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });
