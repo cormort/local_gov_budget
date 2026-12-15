@@ -21,6 +21,10 @@ const ps_text = c => String(c?.text ?? '').trim();
 const ps_slave = c => c.isMerged && c.master.address !== c.address; // 合併儲存格的非左上格：ExcelJS 會回傳左上格的值
 const ps_sheet = wb => wb.worksheets.find(w => w.state === 'visible') || wb.worksheets[0];
 const ps_filler = a => /ＯＯ|ＸＸ|○○|^【範例/.test(a); // 空白表留下的佔位列（ＯＯ主管、ＸＸ基金、範例）
+// 整格就是合計類名稱（合計、作業基金合計、合計-不含資本計畫基金、小計（千元））；說明文字裡提到的（三年合計100萬）不算
+const ps_isTotal = t => /^(合計|小計|總計)([-－—–:：(（].*)?$|^[^，。；、,;]*(合計|小計|總計)([（(][^（()）]*[)）])?[:：]?$/.test(t);
+// 說明列：「註」後面接標點、編號、空白或沒有字；「註冊…」是項目名稱
+const ps_isNote = a => /^註([\s:：.．、，,(（\[【\d０-９一二三四五六七八九十①-⑳]|$)/.test(a);
 const ps_stem = n => n.replace(/\.[^.]+$/, '');
 const ps_cellText = c => { const v = c?.value; return String(v?.richText ? v.richText.map(t => t.text).join('') : c?.text ?? '').trim(); };
 const ps_isFormula = v => !!v && typeof v === 'object' && ('formula' in v || 'sharedFormula' in v);
@@ -34,7 +38,7 @@ function ps_layout(ws, key = 1) {
     ws.eachRow((row, r) => {
         const a = ps_text(row.getCell(key));
         if (!total && a === '合計') total = r;
-        else if ((total || r > ps_headEnd) && !notes && a.startsWith('註')) notes = r; // 沒有合計列時從表頭下面開始找
+        else if ((total || r > ps_headEnd) && !notes && ps_isNote(a)) notes = r; // 沒有合計列時從表頭下面開始找
     });
     return { total: total || ps_headEnd, hasTotal: !!total, notes: notes || ws.rowCount + 1, cols: ws.columnCount };
 }
@@ -117,14 +121,14 @@ async function ps_setBase(name, buf, fromFile = false, sheet = null) {
 // 接續貼上的候選列與預設刪除（像 excel_merge：每一列都列出來，可疑的預先勾刪除，彙整的人可以改）
 // 預設保留自己那一段：從檔名認出的基金那列（比對欄位）到下一個別的基金、「主管」、「一、」大標題或合計為止
 // （底下的明細、提案都算）；其他列預設刪除。
-// 像 excel_merge：主管列與合計、小計、總計列（範本前三欄有這些字）一律預設刪除，合計、小計不由程式產生
+// 像 excel_merge：主管列與合計、小計、總計列（前三欄有一格是這類名稱）一律預設刪除，合計、小計不由程式產生
 // all：表頭以下所有的列（自己的基金列可能在檔案自己的合計列上面）；picked：合計列以下的列
 // 完全沒有基金列的一般調查表、檔名認不出機關：picked 整份保留（主管、合計列除外）；檔案裡只有別的基金：全部預設刪除（f.missing）
 function ps_candidates(f, all, picked) {
     f.missing = false; f.others = []; f.fundOf = new Map();
     const col = f.cmap.map[ps_matchCol] || f.cmap.key;
     const name = r => ps_cellText(f.ws.getRow(r).getCell(col)).trim();
-    const skip = r => [1, 2, 3].some(c => { const t = f.cmap.map[c] ? ps_key(ps_cellText(f.ws.getRow(r).getCell(f.cmap.map[c]))) : ''; return /小計|總計|合計/.test(t) || t.endsWith('主管'); });
+    const skip = r => [1, 2, 3].some(c => { const t = f.cmap.map[c] ? ps_key(ps_cellText(f.ws.getRow(r).getCell(f.cmap.map[c]))) : ''; return ps_isTotal(t) || t.endsWith('主管'); });
     if (!f.owners.length || !all.some(r => ps_std(name(r)))) return { cand: picked, del: new Set(picked.filter(skip)) };
     // 「一、作業基金」這種大標題才停；「(一)」編號是基金自己的明細
     const stop = a => !a ? false : a.startsWith('合計') || a.endsWith('主管') || fb_level(a) === 1 || !!ps_std(a);
@@ -281,7 +285,7 @@ const ps_stackChecks = () => [...ps_orderChecks(), ...ps_files.filter(f => !f.tp
     ...(f.cmap.key ? [] : [['找不到名稱欄', ps_keyLabel(), f.file, '這份沒有貼入，請確認表頭']]),
     ...f.cmap.extra.map(t => ['範本沒有的欄', t, f.file, '未貼入']),
     ...(f.cmap.key ? ps_hiddenChecks(f, f.rows) : []),
-    ...(f.owners.length === 1 || ps_order ? [] : [f.owners.length ? ['檔名含多個機關', f.owners.join('、'), f.file, new Set(f.fundOf?.values()).size > 1 ? '各基金分別貼在自己的位置，請確認' : `排在「${f.owners[0]}」的位置，請確認順序`] : ['檔名認不出機關', '', f.file, '排在最後，請確認順序']]),
+    ...(f.owners.length === 1 || ps_order ? [] : [f.owners.length ? ['檔名含多個機關', f.owners.join('、'), f.file, f.moved ? '整份貼在手動排的位置，請確認' : new Set(f.fundOf?.values()).size > 1 ? '各基金分別貼在自己的位置，請確認' : `排在「${f.owners[0]}」的位置，請確認順序`] : ['檔名認不出機關', '', f.file, '排在最後，請確認順序']]),
     ...(f.missing ? [['找不到自己基金的列', f.owners.join('、'), f.file, '檔案裡只有別的基金，預設全部不貼，請在逐列檢查確認']] : []),
     ...(f.others?.length ? [['也填了別的基金', f.others.join('、'), f.file, `${f.others.length} 個，預設不貼，請在逐列檢查確認`]] : []),
     ...(f.rows.length || !f.cmap.key || f.missing ? [] : [['沒有可貼的列', '', f.file, '請確認是否漏填或填在別的工作表']]),
@@ -377,16 +381,19 @@ const ps_orderChecks = () => !ps_order ? [] : [
 ];
 
 // 依清單重排：手動調過的順序回到清單順序（範本留在最上面，同名次維持原順序）
-const ps_resort = () => { ps_files.sort((a, b) => a.rank - b.rank); };
+const ps_resort = () => { ps_files.forEach(f => { f.moved = false; }); ps_files.sort((a, b) => a.rank - b.rank); };
 
-// 貼上的段落：一檔一段照順序表；一份填了多個基金的拆成各基金一段，依各自的名次插到該基金的位置
+// ↑ ↓ 與相鄰的檔案對調；兩份都算手動排過，多基金的檔案不再拆開
+const ps_move = (i, d) => { const a = ps_files[i], b = ps_files[i + d]; a.moved = b.moved = true; ps_files[i] = b; ps_files[i + d] = a; };
+
+// 貼上的段落：一檔一段照順序表；一份填了多個基金的拆成各基金一段，依各自的名次插到該基金的位置；手動調過順序的不拆，整份照順序表
 // （先排好單一段落，再插入拆開的，免得後面的檔案接在插入段之後）
 function ps_segments() {
     const segs = [], split = [];
     ps_files.filter(f => !f.tpl).forEach(f => {
         const by = new Map();
         f.rows.forEach(r => { const k = f.fundOf?.get(r) || f.owners[0] || ''; by.has(k) ? by.get(k).push(r) : by.set(k, [r]); });
-        if (by.size <= 1) segs.push({ f, rows: f.rows, rank: f.rank });
+        if (by.size <= 1 || f.moved) segs.push({ f, rows: f.rows, rank: f.rank });
         else by.forEach((rows, fund) => split.push({ f, rows, rank: ps_rankOf({ owners: [fund], file: fund }) }));
     });
     split.forEach(s => { const at = segs.findIndex(x => x.rank > s.rank); segs.splice(at < 0 ? segs.length : at, 0, s); });
@@ -530,7 +537,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const b = e.target.closest('button');
         if (!b) return;
         if (b.dataset.remove) ps_files.splice(+b.dataset.remove, 1);
-        else { const i = +b.dataset.move, j = i + +b.dataset.d; [ps_files[i], ps_files[j]] = [ps_files[j], ps_files[i]]; }
+        else ps_move(+b.dataset.move, +b.dataset.d);
         await ps_rebase();
         ps_render();
     });

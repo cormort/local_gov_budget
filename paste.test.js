@@ -4,7 +4,7 @@ global.ExcelJS = require('exceljs');
 global.XLSX = require('xlsx');
 Object.assign(global, require('./form-builder.js'));
 global.document = { getElementById: () => ({ classList: { toggle() {} } }), addEventListener() {} };
-vm.runInThisContext(fs.readFileSync('./paste.js', 'utf8') + ';global.ps_copyRow=ps_copyRow;global.ps_t={ps_addFiles,applyDel:f=>ps_applyDel(f),ps_resort,ps_setOrder,ps_build,mode:m=>{ps_mode=m},ps_fillPlan,stackChecks:()=>ps_stackChecks(),files:()=>ps_files,set:async(b,o)=>{ps_orgs=o;ps_files=[];ps_mode="stack";await ps_rebase();if(b)await ps_addFiles([{name:b.name+".xlsx",arrayBuffer:async()=>b.buf}])}}');
+vm.runInThisContext(fs.readFileSync('./paste.js', 'utf8') + ';global.ps_copyRow=ps_copyRow;global.ps_t={ps_addFiles,applyDel:f=>ps_applyDel(f),ps_resort,ps_move:(i,d)=>ps_move(i,d),ps_setOrder,ps_build,mode:m=>{ps_mode=m},ps_fillPlan,stackChecks:()=>ps_stackChecks(),files:()=>ps_files,set:async(b,o)=>{ps_orgs=o;ps_files=[];ps_mode="stack";await ps_rebase();if(b)await ps_addFiles([{name:b.name+".xlsx",arrayBuffer:async()=>b.buf}])}}');
 
 const name = '(空白)02-非營業-115協商彙總表-委員會審查結果';
 const buf = fs.readFileSync(`forms/${name}.xlsx`);
@@ -237,5 +237,22 @@ async function filled(rows) {
         const r12 = []; o12.worksheets[0].eachRow((row, i) => { if (i > 3) r12.push(row.getCell(1).text); });
         assert.deepStrictEqual(r12, ['甲計畫', '乙計畫', '註：請填千元'], `沒有合計列（${tpl ? '有' : '沒有'}範本）說明列只在最後`);
     }
+    // 只有整格是合計類名稱才預設刪除，說明文字裡提到「合計」的列要留著；「註冊…」是項目不是說明列
+    const build = async () => { const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await ps_t.ps_build()); const a = []; wb.worksheets[0].eachRow((row, i) => { if (i > 2) a.push(row.getCell(1).text); }); return a; };
+    await ps_t.set(null, orgs);
+    await ps_t.ps_addFiles([
+        asFile(F[0] + '.xlsx', await two([['註冊系統計畫', '三年合計100萬', 1], ['乙計畫', '合計兩案', 2], ['作業基金合計', 3, 3], ['合計-不含資本計畫基金', 3, 3], ['小計（千元）', 3, 3], ['註1：請填千元']])),
+        asFile(F[1] + '.xlsx', await two([['丙計畫', '', 3], ['註冊費補助', '甲、乙兩案合計', 4], ['丁計畫', '', 5], ['總 計', 12, 12], ['註1：請填千元']])),
+    ]);
+    assert.deepStrictEqual(await build(), ['註冊系統計畫', '乙計畫', '丙計畫', '註冊費補助', '丁計畫', '註1：請填千元'], '合計類名稱才刪、註冊不是說明列');
+
+    // 手動調過順序的多基金檔案整份照手動位置貼；「依清單重排」後恢復各基金分開排
+    await ps_t.set(null, orgs);
+    await ps_t.ps_addFiles([asFile(`${F[0]}、${F[2]}.xlsx`, await two([[F[0], 1, 1], [F[2], 3, 3]])), asFile(F[1] + '.xlsx', await two([[F[1], 2, 2]]))]);
+    assert.deepStrictEqual(await build(), [F[0], F[1], F[2]]);
+    ps_t.ps_move(0, 1);
+    assert.deepStrictEqual(await build(), [F[1], F[0], F[2]], '手動下移後整份排在後面');
+    ps_t.ps_resort();
+    assert.deepStrictEqual(await build(), [F[0], F[1], F[2]], '依清單重排後恢復');
     console.log('paste: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });
