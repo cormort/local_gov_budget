@@ -11,6 +11,7 @@ if (typeof location !== 'undefined' && /[?&](form|survey)=/.test(location.search
 let ps_base = null;   // { name, buf, fromFile, sheet, placeholders }：fromFile = 版面取自第一個回傳檔（沒有範本）
 let ps_files = [];    // [{ file, org, rank, buf, wb, ws, rows, pinned, tpl }]；順序就是貼上順序，可手動調整；pinned = 手動選的工作表；tpl = 勾選為範本（不貼入）
 let ps_orgs = { sortOrder: [], aliasMap: {} };
+let ps_ready = Promise.resolve(); // 機關清單載入完成；讀檔要等它，不然認不出機關、順序會錯
 let ps_headEnd = 0;   // 範本表頭最後一列（1 起算），沒有「合計」列時資料從下一列開始
 let ps_matchCol = 1;  // 比對欄位：範本第幾欄放基金名稱（像 excel_merge 可選第 1、2、3 欄）
 let ps_order = null;  // 自訂順序清單（每行一個基金或機關名稱，可用簡稱）；null = 標準基金清單
@@ -34,13 +35,16 @@ const ps_value = v => (v && typeof v === 'object' && 'formula' in v) || (v && ty
 
 // 一個工作表的版面：合計列、說明列起點、欄數；key = 名稱欄（有人在最左邊插欄時不是第 1 欄）
 function ps_layout(ws, key = 1) {
-    let total = 0, notes = 0;
+    let total = 0, notes = 0, above = false; // above：合計列上面有資料＝合計在表的下面
     ws.eachRow((row, r) => {
         const a = ps_text(row.getCell(key));
+        // 表頭的合併格、欄號列（(1)、甲）不算資料；認不出表頭（ps_headEnd 為 0）就不判斷
+        if (!total && ps_headEnd && r > ps_headEnd && a && a !== '合計' && !ps_slave(row.getCell(key)) && !/^[（(]?([\d０-９]{1,2}|[A-Za-z甲一①])[)）]?$/.test(a)) above = true;
         if (!total && a === '合計') total = r;
         else if ((total || r > ps_headEnd) && !notes && ps_isNote(a)) notes = r; // 沒有合計列時從表頭下面開始找
     });
-    return { total: total || ps_headEnd, hasTotal: !!total, notes: notes || ws.rowCount + 1, cols: ws.columnCount };
+    // 合計在下面：當成沒有合計列，資料從表頭下面開始（合計列本身由 ps_candidates 預設刪除）；rawTotal 是合計列實際位置
+    return { total: total && !above ? total : ps_headEnd, hasTotal: !!total && !above, rawTotal: total || ps_headEnd, notes: notes || ws.rowCount + 1, cols: ws.columnCount };
 }
 
 // 回傳檔要貼的列：合計列以下、說明列以上；空白列與範本原有的佔位列（ＯＯ主管、範例…）略過
@@ -106,7 +110,7 @@ async function ps_setBase(name, buf, fromFile = false, sheet = null) {
     const bl = ps_layout(bws);
     // 空白範本：合計列以下原有的列（ＯＯ主管、範例、註）都是佔位；版面取自回傳檔時那些是真資料，只認佔位字樣
     const placeholders = new Set();
-    if (!fromFile) for (let r = bl.total + 1; r <= bws.rowCount; r++) { const a = ps_text(bws.getRow(r).getCell(1)); if (a) placeholders.add(a); }
+    if (!fromFile) for (let r = bl.rawTotal + 1; r <= bws.rowCount; r++) { const a = ps_text(bws.getRow(r).getCell(1)); if (a) placeholders.add(a); }
     ps_base = { name, buf, fromFile, sheet: bws.name, placeholders, ws: bws, headRows };
     ps_files.forEach(f => {
         f.ws = f.wb.getWorksheet(f.pinned || bws.name) || ps_sheet(f.wb);
@@ -311,6 +315,8 @@ function ps_progress(done, total, text) {
 async function ps_addFiles(files) {
     const notes = [];
     document.getElementById('ps-btn-xlsx').disabled = true;
+    ps_progress(0, files.length, '載入機關清單中…');
+    await ps_ready;
     for (const [i, file] of files.entries()) {
         ps_progress(i, files.length, `讀取中 ${i + 1}／${files.length}：${file.name}`);
         await new Promise(r => setTimeout(r)); // 讓瀏覽器先畫出進度
@@ -520,8 +526,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
     drop.addEventListener('drop', () => drop.classList.remove('dragover'));
     try {
-        ps_orgs = await fetch(FB_ORGS, { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
-        ps_orgs.sortOrder ||= []; ps_orgs.aliasMap ||= {};
+        ps_ready = fetch(FB_ORGS, { cache: 'no-cache', signal: AbortSignal.timeout(15000) }).then(r => r.ok ? r.json() : {}).catch(() => ({}))
+            .then(o => { ps_orgs = { ...o, sortOrder: o.sortOrder || [], aliasMap: o.aliasMap || {} }; });
+        await ps_ready;
         ps_render();
     } catch (e) { $('ps-msg').textContent = e.message; }
     // 勾範本（只能一個）、改工作表、移動、移除都可能換版面，一律重算
