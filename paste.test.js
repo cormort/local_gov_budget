@@ -277,5 +277,14 @@ async function filled(rows) {
     const early = ps_t.ps_addFiles([asFile(F[1] + '.xlsx', await two([[F[1], 2, 2]])), asFile(F[0] + '.xlsx', await two([[F[0], 1, 1]]))]);
     await new Promise(r => setTimeout(r, 100)); arrive(); await early;
     assert.deepStrictEqual(await build(), [F[0], F[1]], '清單晚到也照標準順序');
+
+    // .ods 工作表名稱含引號、&：單獨拖入讀得進來，名稱還原
+    const odsName = '表(單位"元"&\'千元\')', odsBook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(odsBook, XLSX.utils.aoa_to_sheet([['測試表'], ['名稱', '預算數', '決算數'], [F[0], 1, 1]]), odsName);
+    const ods = XLSX.write(odsBook, { type: 'buffer', bookType: 'ods' });
+    await ps_t.set(null, orgs);
+    await ps_t.ps_addFiles([asFile(F[0] + '.ods', ods)]);
+    assert.strictEqual(ps_t.files()[0].ws.name, odsName);
+    assert.deepStrictEqual(await build(), [F[0]], '.ods 工作表名稱含引號');
     console.log('paste: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });

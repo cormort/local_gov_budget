@@ -328,7 +328,9 @@ async function ps_addFiles(files) {
                 const x = XLSX.read(buf, { type: 'array' });
                 // ODS 的工作表名稱可以超過 Excel 上限 31 字，截短才寫得出去
                 // ponytail: 截短後撞名不處理，真的遇到再加編號
-                x.SheetNames = x.SheetNames.map(n => { const t = n.slice(0, 31); if (t !== n) { x.Sheets[t] = x.Sheets[n]; delete x.Sheets[n]; } return t; });
+                // SheetJS 讀 ODS 時工作表名稱的 &quot; 等沒有還原，ExcelJS 會還原，兩邊名稱對不上就讀不進來，先還原
+                const ent = { quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' }, plain = n => /\.ods$/i.test(file.name) ? n.replace(/&(quot|apos|lt|gt|amp);/g, (_, k) => ent[k]) : n;
+                x.SheetNames = x.SheetNames.map(n => { const t = plain(n).slice(0, 31); if (t !== n) { x.Sheets[t] = x.Sheets[n]; delete x.Sheets[n]; } return t; });
                 (x.Workbook?.Sheets || []).forEach((w, i) => { w.name = x.SheetNames[i]; });
                 // ODS 允許重疊的合併儲存格，Excel 不行：重疊的只留第一個
                 Object.values(x.Sheets).forEach(sh => {
