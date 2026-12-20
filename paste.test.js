@@ -323,5 +323,18 @@ async function filled(rows) {
     await ps_t.ps_addFiles([asFile(F[0] + '.ods', ods)]);
     assert.strictEqual(ps_t.files()[0].ws.name, odsName);
     assert.deepStrictEqual(await build(), [F[0]], '.ods 工作表名稱含引號');
+
+    // 版面取自回傳檔時，那份為了自己方便藏起來的列要打開，不然別人貼進去的數字看不到；範本自己藏的列照舊
+    const hide = async (b, ...rs) => { const wb = new ExcelJS.Workbook(); await wb.xlsx.load(b); rs.forEach(r => { wb.worksheets[0].getRow(r).hidden = true; }); return wb.xlsx.writeBuffer(); };
+    const all3 = (own, v) => two(F.slice(0, 3).map(n => n === own ? [n, v, v] : [n]));
+    for (const mode of ['fill', 'stack']) for (const tpl of [false, true]) {
+        await ps_t.set(null, orgs); ps_t.mode(mode);
+        await ps_t.ps_addFiles([...(tpl ? [asFile('空白範本.xlsx', await hide(await all3(), 5))] : []),
+            asFile(F[0] + '.xlsx', await hide(await all3(F[0], 1), 4, 5)), asFile(F[1] + '.xlsx', await hide(await all3(F[1], 2), 3, 5))]);
+        const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await ps_t.ps_build());
+        const hidden = []; wb.worksheets[0].eachRow((row, i) => { if (row.hidden) hidden.push(i); });
+        assert.deepStrictEqual(hidden, tpl && mode === 'fill' ? [5] : [], `隱藏列（${mode}，${tpl ? '有' : '沒有'}範本）`);
+    }
+    ps_t.mode('stack');
     console.log('paste: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });

@@ -56,17 +56,19 @@ function addStatusSheet(wb, rows) {
     ws.autoFilter = 'A1:D1';
 }
 
+const excelFiles = dir => fs.readdirSync(dir, { withFileTypes: true })
+    .filter(d => d.isFile() && /\.(xlsx|xls|ods)$/i.test(d.name) && !/^(~\$|\.)/.test(d.name) && !d.name.startsWith(OUT));
+
 // → { outputs: [{ file, sheet, used, rows, checks, status }], warnings }；pickSheets(可見工作表名稱) 回傳要彙整的工作表
 async function autoPaste(dir, mode, pickSheets = names => names.slice(0, 1)) {
     const T = loadEngine(), warnings = [];
     T.init(JSON.parse(fs.readFileSync(path.join(__dirname, 'surveys/orgs.json'), 'utf8')), mode);
     globalThis.ps_render = notes => notes.forEach(n => warnings.push(['檔案讀不進來', '', '', n]));
     // 同一機關有兩份時 paste.js 採用後讀的那份，所以依修改時間由舊到新讀
-    const list = fs.readdirSync(dir, { withFileTypes: true })
-        .filter(d => d.isFile() && /\.(xlsx|xls|ods)$/i.test(d.name) && !/^(~\$|\.)/.test(d.name) && !d.name.startsWith(OUT))
+    const list = excelFiles(dir)
         .map(d => ({ name: d.name, at: fs.statSync(path.join(dir, d.name)).mtimeMs }))
         .sort((a, b) => a.at - b.at || a.name.localeCompare(b.name));
-    if (!list.length) throw new Error('這個資料夾裡沒有 Excel 或 ODS 檔');
+    if (!list.length) throw new Error(`這個資料夾裡沒有 Excel 或 ODS 檔：${dir}`);
     await T.add(list.map(({ name }) => ({ name, arrayBuffer: async () => { const b = fs.readFileSync(path.join(dir, name)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length); } })));
     const all = [...T.files()], base = { ...T.base() };
     if (!all.some(f => !f.tpl)) throw new Error(['沒有可以貼的回傳檔', ...warnings.map(w => w[3])].join('\n'));
@@ -110,11 +112,19 @@ function ask(name, ...args) {
     catch (e) { if (/-128/.test(e.stderr || '')) return null; throw e; }
 }
 
+// 選到沒有 Excel 的資料夾就說明選到哪裡，直接重選；按取消回傳 null
+function pickFolder(askFn = ask) {
+    const prompt = '選擇放回傳檔的資料夾（空白範本也放在裡面，檔名要有「空白」或「範本」）';
+    let dir = askFn('folder', prompt);
+    while (dir && !excelFiles(dir).length) dir = askFn('folder', `「${dir}」裡沒有 Excel 或 ODS 檔（不會讀子資料夾），請重新選擇。`);
+    return dir;
+}
+
 async function main([dir, mode, ...sheets]) {
     const gui = !dir;
     try {
         if (gui) {
-            if (!(dir = ask('folder', '選擇放回傳檔的資料夾（空白範本也放在裡面，檔名要有「空白」或「範本」）'))) return;
+            if (!(dir = pickFolder())) return;
             const m = ask('mode', '怎麼貼？\n\n依項目填入：每份都有全部基金，各機關只填自己那一列（例：決算執行情形）\n\n接續貼上：把各檔的列一份接一份貼在一起（例：協商彙總表）');
             if (!m) return;
             mode = m === '依項目填入' ? 'fill' : 'stack';
@@ -148,4 +158,4 @@ async function main([dir, mode, ...sheets]) {
 }
 
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { autoPaste, SCRIPTS };
+module.exports = { autoPaste, pickFolder, SCRIPTS };
