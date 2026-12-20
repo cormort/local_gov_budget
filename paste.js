@@ -278,6 +278,8 @@ async function ps_buildFill() {
     await wb.xlsx.load(ps_base.buf);
     const ws = wb.getWorksheet(ps_base.sheet);
     wb.worksheets.filter(w => w !== ws).forEach(w => wb.removeWorksheet(w.id));
+    // 回傳檔常把別人的列藏起來，拿來當版面時要打開，不然貼進去的數字看不到；範本自己藏的照舊
+    if (ps_base.fromFile) ws.eachRow({ includeEmpty: true }, row => { row.hidden = false; });
     // 範本若是回傳檔，先清掉它自己填的，全部由各檔重新填
     plan.items.forEach(it => it.inputs.forEach(c => { const cell = ws.getRow(it.r).getCell(c); if (!ps_slave(cell)) cell.value = null; }));
     plan.fills.forEach(({ r, data, flag }) => Object.entries(data).forEach(([c, v]) => {
