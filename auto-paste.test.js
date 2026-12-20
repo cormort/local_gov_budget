@@ -1,7 +1,7 @@
 // 自動貼表自我檢查：一個資料夾進、彙總表出；重複、讀不進來、沒有該工作表的檔案都要列在查對，原始檔不動
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path');
 const ExcelJS = require('exceljs');
-const { autoPaste } = require('./auto-paste.js');
+const { autoPaste, pickFolder } = require('./auto-paste.js');
 (async () => {
     const F = JSON.parse(fs.readFileSync(path.join(__dirname, 'surveys/orgs.json'))).sortOrder.filter(n => n.endsWith('基金')).slice(0, 5);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-paste-'));
@@ -43,6 +43,12 @@ const { autoPaste } = require('./auto-paste.js');
         const again = await autoPaste(dir, 'stack');
         assert.strictEqual(again.outputs[0].used, 4);
         assert.deepStrictEqual((await read(again.outputs[0])).status.slice(0, 3).map(r => [r[0], r[1], r[3]]), [[F[0], '✅ 已回傳', 1], [F[1], '✅ 已回傳', 1], [F[2], '⚠️ 有檔案但沒有資料', 1]], '只有名稱的列照貼，但不算有填');
+        // 選到沒有 Excel 的資料夾（只有子資料夾也算）：提示要寫出選到哪裡並重選；取消就結束
+        const empty = path.join(dir, '空的'), prompts = [], picks = [empty, dir];
+        fs.mkdirSync(path.join(empty, '子資料夾'), { recursive: true });
+        assert.strictEqual(pickFolder((_, p) => { prompts.push(p); return picks.shift(); }), dir);
+        assert.ok(prompts.length === 2 && prompts[1].includes(empty));
+        assert.strictEqual(pickFolder((_, p) => p.includes(empty) ? null : empty), null);
         console.log('auto-paste: all checks passed');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exit(1); });
