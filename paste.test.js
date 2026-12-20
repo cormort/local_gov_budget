@@ -95,6 +95,7 @@ async function filled(rows) {
     assert.deepStrictEqual(cat('沒有對應到的基金'), [F[3], F[5]].map(n => n.replace(/\s/g, '')));
     assert.deepStrictEqual(cat('由別的機關的檔案填入'), [F[4]].map(n => n.replace(/\s/g, '')));
     assert.deepStrictEqual(cat('範本沒有的欄'), ['調整數']);
+    assert.strictEqual(plan.checks.find(c => c[0] === '範本沒有的欄')[3], `${F[1].replace(/\s/g, '')} 5，未採用，請確認要不要併入`, '寫出基金和金額');
     assert.strictEqual(cat('重複數字（疑似往下拖曳）').length, 1);
     ps_t.mode('fill'); // 每份都有全部基金的表：手動切到依項目填入
     const o5 = new ExcelJS.Workbook();
@@ -323,6 +324,16 @@ async function filled(rows) {
     await ps_t.ps_addFiles([asFile(F[0] + '.ods', ods)]);
     assert.strictEqual(ps_t.files()[0].ws.name, odsName);
     assert.deepStrictEqual(await build(), [F[0]], '.ods 工作表名稱含引號');
+
+    // 範本沒有的欄：寫出有貼入的那幾列的名稱和內容；0、空白、沒貼入的列不寫
+    const adj = async rows => { const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('表'); ws.addRow(['測試表']); ws.addRow(['名稱', '預算數', '調整數', '決算數']); rows.forEach(r => ws.addRow(r)); return wb.xlsx.writeBuffer(); };
+    for (const [mode, verb] of [['fill', '未採用'], ['stack', '未貼入']]) {
+        await ps_t.set(null, orgs); ps_t.mode(mode);
+        await ps_t.ps_addFiles([asFile('空白範本.xlsx', await two(mode === 'fill' ? F.slice(0, 3).map(n => [n]) : [['ＯＯ基金']])),
+            asFile(F[0] + '.xlsx', await adj([[F[0], 1, { formula: '65*1000000', result: 65000000 }, 1], [F[1], null, 7, null]])), asFile(F[1] + '.xlsx', await adj([[F[1], 2, 0, 2]]))]);
+        assert.deepStrictEqual((mode === 'fill' ? ps_t.ps_fillPlan().checks : ps_t.stackChecks()).filter(c => c[0] === '範本沒有的欄').map(c => c.slice(1)), [
+            ['調整數', F[0] + '.xlsx', `${F[0]} 65,000,000，${verb}，請確認要不要併入`], ['調整數', F[1] + '.xlsx', `${verb}（貼入的列在這欄沒有資料）`]], mode);
+    }
 
     // 版面取自回傳檔時，那份為了自己方便藏起來的列要打開，不然別人貼進去的數字看不到；範本自己藏的列照舊
     const hide = async (b, ...rs) => { const wb = new ExcelJS.Workbook(); await wb.xlsx.load(b); rs.forEach(r => { wb.worksheets[0].getRow(r).hidden = true; }); return wb.xlsx.writeBuffer(); };
