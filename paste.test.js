@@ -178,6 +178,31 @@ async function filled(rows) {
     await ps_t.ps_addFiles([asFile(F[0] + '.xlsx', await lead(sh, [['委保1', '王', '甲案']])), asFile(F[1] + '.xlsx', await hid(sh, [['委保1', '李', '乙案']], [3]))]);
     assert.ok(ps_t.stackChecks().some(c => c[0] === '隱藏欄有資料' && c[1] === '內容'), '接續貼上也提醒隱藏欄');
 
+    // 手填格用公式填（連到別的檔案、自己加總）：採用檔案裡存的計算結果；連到外部檔案的列在查對；往下拖曳的公式也只採最上面一格
+    const fx = (formula, result) => ({ formula, result }), ext = v => fx('[1]大基金!$M$41', v);
+    const drag = all.map(r => [r[0], '', ext(777)]);
+    const fxFiles = async () => [
+        asFile(F[0] + '.xlsx', await hid(hh, all.map((r, i) => i === 0 ? [r[0], ext(100), fx('40+50', 90)] : [r[0], fx('0+0', 0), ext({ error: '#REF!' })]))),
+        asFile(F[1] + '.xlsx', await hid(hh, all.map((r, i) => i === 1 ? [r[0], 200, 150] : r))),
+        asFile(F[2] + '.xlsx', await hid(hh, drag)),
+    ];
+    const extChecks = p => p.checks.filter(c => c[0] === '數值來自外部連結').map(c => [c[1], c[2]]);
+    await ps_t.set(null, orgs);
+    await ps_t.ps_addFiles([asFile('空白範本.xlsx', await hid(hh, all)), ...await fxFiles()]);
+    const pf = ps_t.ps_fillPlan();
+    assert.deepStrictEqual(pf.fills.slice(0, 2).map(x => x.data), [{ 2: 100, 3: 90 }, { 2: 200, 3: 150 }], '公式填的數字要採用，0 與錯誤值不算');
+    assert.deepStrictEqual(extChecks(pf), [[F[0], F[0] + '.xlsx']], '只提醒真的採用的外部連結');
+    assert.ok(pf.checks.some(c => c[0].startsWith('重複數字') && c[2] === F[2] + '.xlsx'), '往下拖曳的公式');
+    // 沒有範本、版面剛好取自用公式填的那份：一樣要採用
+    await ps_t.set(null, orgs);
+    await ps_t.ps_addFiles(await fxFiles());
+    assert.deepStrictEqual(ps_t.ps_fillPlan().fills[0].data, { 2: 100, 3: 90 }, '版面那份自己用公式填');
+    // 範本的公式欄照舊由範本計算，不被回傳檔的結果蓋掉
+    const calc = rows => hid(hh, rows.map((r, i) => [r[0], r[1], fx(`B${i + 3}*2`, (r[1] || 0) * 2)]));
+    await ps_t.set(null, orgs);
+    await ps_t.ps_addFiles([asFile('空白範本.xlsx', await calc(all)), asFile(F[0] + '.xlsx', await calc(all.map((r, i) => i === 0 ? [r[0], 100] : r)))]);
+    assert.deepStrictEqual(ps_t.ps_fillPlan().fills.map(x => x.data), [{ 2: 100 }]);
+
     // 一個基金填好幾列：基金底下的明細列各基金同名，連同所屬基金對位，也算那個基金的（不標橘）
     const dn = [F[0], '(一)業務計畫', F[1], '(一)業務計畫', F[2], F[3], F[4]];
     const det = async rows => { const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('表'); ws.addRow(['測試表']); ws.addRow(['名稱', '預算數', '決算數']);

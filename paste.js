@@ -29,6 +29,9 @@ const ps_isNote = a => /^註([\s:：.．、，,(（\[【\d０-９一二三四五
 const ps_stem = n => n.replace(/\.[^.]+$/, '');
 const ps_cellText = c => { const v = c?.value; return String(v?.richText ? v.richText.map(t => t.text).join('') : c?.text ?? '').trim(); };
 const ps_isFormula = v => !!v && typeof v === 'object' && ('formula' in v || 'sharedFormula' in v);
+const ps_external = c => ps_isFormula(c.value) && /\[/.test(c.formula || ''); // 公式連到別的 Excel 檔
+// 手填格裡的公式：連到別的檔案、別的工作表，或只是算式（=40+50）；參照同一張表的是計算欄
+const ps_handFormula = c => ps_isFormula(c.value) && (/[[!]/.test(c.formula || '') || !/[A-Z]{1,3}\$?\d/.test(c.formula || ''));
 const ps_key = s => String(s ?? '').replace(/\s/g, '');
 const ps_std = name => { const h = fb_detectOrgs(name, ps_orgs.sortOrder, ps_orgs.aliasMap); return h.length === 1 ? h[0] : null; };
 const ps_value = v => (v && typeof v === 'object' && 'formula' in v) || (v && typeof v === 'object' && 'sharedFormula' in v) ? v.result ?? null : v; // 公式只留值，參照位置貼過來就不對了
@@ -209,11 +212,12 @@ function ps_items(ws, key = 1) {
 // 各檔要填進範本的值與查對清單：{ items, fills: [{ r, data: {欄: 值}, flag }], checks: [[類別, 項目, 檔案, 說明]], filled: Map(檔案 → 列數) }
 function ps_fillPlan() {
     const bws = ps_base.ws, heads = ps_heads(bws);
-    const items = ps_items(bws).map(i => ({ ...i, inputs: [...heads.keys()].filter(c => c > 1 && !ps_isFormula(bws.getRow(i.r).getCell(c).value)), cands: [] }));
+    const items = ps_items(bws).map(i => ({ ...i, inputs: [...heads.keys()].filter(c => { const x = bws.getRow(i.r).getCell(c); return c > 1 && (!ps_isFormula(x.value) || (ps_base.fromFile && ps_handFormula(x))); }), cands: [] })); // 版面取自回傳檔時，那份自己用公式填的格子也是手填格
     // 基金列：名稱相同或對到同一個標準基金；明細列：所屬基金與名稱都相同
     const find = i => i.std ? items.find(x => x.a === i.a) || items.find(x => x.std === i.std) : items.find(x => !x.std && x.a === i.a && x.sec === i.sec);
     const checks = [], filled = new Map();
-    const plain = v => { if (v == null || ps_isFormula(v)) return null; if (v.richText) v = v.richText.map(t => t.text).join(''); return typeof v === 'string' && !v.trim() ? null : v; };
+    // 手填格用公式填的採用檔案裡存的計算結果；只收不是 0 的數字（空白列的公式算出來是 0 或錯誤值）
+    const plain = v => { if (ps_isFormula(v)) return typeof v.result === 'number' && v.result ? v.result : null; if (v == null) return null; if (v.richText) v = v.richText.map(t => t.text).join(''); return typeof v === 'string' && !v.trim() ? null : v; };
     for (const f of ps_files.filter(f => !f.tpl)) {
         const { map: colMap, extra, key } = f.cmap;
         extra.forEach(t => checks.push(['範本沒有的欄', t, f.file, '未採用']));
@@ -221,7 +225,7 @@ function ps_fillPlan() {
         const rows = ps_items(f.ws, key), cols = Object.keys(colMap).map(Number).filter(c => c > 1);
         // 往下拖曳是從最上面那格複製下去：最上面那格保留，下面重複的不採用
         const count = {}, top = {};
-        rows.forEach(i => cols.forEach(tc => { const v = f.ws.getRow(i.r).getCell(colMap[tc]).value; if (typeof v === 'number' && v) { const k = tc + ':' + v; count[k] = (count[k] || 0) + 1; top[k] ??= i.r; } }));
+        rows.forEach(i => { const inputs = find(i)?.inputs; cols.forEach(tc => { const raw = f.ws.getRow(i.r).getCell(colMap[tc]).value, v = ps_isFormula(raw) && inputs?.includes(tc) ? plain(raw) : raw; if (typeof v === 'number' && v) { const k = tc + ':' + v; count[k] = (count[k] || 0) + 1; top[k] ??= i.r; } }); });
         const noise = (tc, v, r) => typeof v === 'number' && count[tc + ':' + v] >= 3 && top[tc + ':' + v] !== r;
         Object.entries(count).filter(([, n]) => n >= 3).forEach(([k, n]) => checks.push(['重複數字（疑似往下拖曳）', ps_label(heads.get(+k.split(':')[0]) || ''), f.file, `${Number(k.split(':')[1]).toLocaleString()} 出現在 ${n} 列，只採用最上面一列`]));
         let n = 0;
@@ -255,11 +259,13 @@ function ps_fillPlan() {
     // 隱藏欄、列：很多機關會把別人的列藏起來只看自己那列，那些不會被採用；只提醒真的填進彙總表的
     ps_files.filter(f => !f.tpl && f.cmap.key).forEach(f => {
         const used = items.flatMap(it => it.cands.filter(x => x.f === f && x.used));
+        used.filter(x => x.used.some(tc => ps_external(f.ws.getRow(x.r).getCell(f.cmap.map[tc]))))
+            .forEach(x => checks.push(['數值來自外部連結', ps_cellText(f.ws.getRow(x.r).getCell(f.cmap.key)), f.file, '已採用檔案裡存的計算結果，請確認是不是最新數字']));
         if (used.length) checks.push(...ps_hiddenChecks(f, used.map(x => x.r), new Set(used.flatMap(x => x.used))));
     });
     // 依重要性排：沒人填的、別的機關填的、多份不同的先看
     checks.push(...ps_orderChecks());
-    const order = ['找不到名稱欄', '清單上沒有對應的檔案', '沒有對應到的基金', '不在自訂清單', '由別的機關的檔案填入', '多份檔案填的不同', '其他檔案也填了這列', '隱藏欄有資料', '隱藏列有資料', '沒有填任何資料', '重複數字（疑似往下拖曳）', '範本沒有的列', '範本沒有的欄'];
+    const order = ['找不到名稱欄', '清單上沒有對應的檔案', '沒有對應到的基金', '不在自訂清單', '由別的機關的檔案填入', '多份檔案填的不同', '其他檔案也填了這列', '數值來自外部連結', '隱藏欄有資料', '隱藏列有資料', '沒有填任何資料', '重複數字（疑似往下拖曳）', '範本沒有的列', '範本沒有的欄'];
     checks.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
     return { items, fills, checks, filled };
 }
