@@ -252,7 +252,9 @@ function ps_fillPlan() {
         const pick = own[0] || (new Set(c.map(x => x.key)).size === 1 ? c[0] : null);
         if (!pick) { checks.push(['多份檔案填的不同', it.a, c.map(x => x.f.file).join('、'), '未填入，請擇一']); return; }
         if (!own.length) checks.push(['由別的機關的檔案填入', it.a, c.map(x => x.f.file).join('、'), '已填入並標成淺橘色，請確認']);
-        c.filter(x => x !== pick && x.key !== pick.key).forEach(x => checks.push(['其他檔案也填了這列', it.a, x.f.file, `數字不同，採用「${pick.f.file}」`]));
+        // 同一份檔案裡同名的列有兩列以上都填了：採第一列，內容不同或相同都要講，可能是重複也可能要加總
+        c.filter(x => x !== pick && x.f === pick.f).forEach(x => checks.push(['同一份檔案有重複列', it.a, x.f.file, `第 ${pick.r}、${x.r} 列${x.key === pick.key ? '內容相同' : '數字不同'}，只採用第 ${pick.r} 列，沒有加總`]));
+        c.filter(x => x.f !== pick.f && x.key !== pick.key).forEach(x => checks.push(['其他檔案也填了這列', it.a, x.f.file, `數字不同，採用「${pick.f.file}」`]));
         fills.push({ r: it.r, data: pick.data, flag: !own.length && c.map(x => x.f.file).join('、') });
         pick.used = Object.keys(pick.data).map(Number);
     });
@@ -265,7 +267,7 @@ function ps_fillPlan() {
     });
     // 依重要性排：沒人填的、別的機關填的、多份不同的先看
     checks.push(...ps_orderChecks());
-    const order = ['找不到名稱欄', '清單上沒有對應的檔案', '沒有對應到的基金', '不在自訂清單', '由別的機關的檔案填入', '多份檔案填的不同', '其他檔案也填了這列', '數值來自外部連結', '隱藏欄有資料', '隱藏列有資料', '沒有填任何資料', '重複數字（疑似往下拖曳）', '範本沒有的列', '範本沒有的欄'];
+    const order = ['找不到名稱欄', '清單上沒有對應的檔案', '沒有對應到的基金', '不在自訂清單', '由別的機關的檔案填入', '多份檔案填的不同', '同一份檔案有重複列', '其他檔案也填了這列', '數值來自外部連結', '隱藏欄有資料', '隱藏列有資料', '沒有填任何資料', '重複數字（疑似往下拖曳）', '範本沒有的列', '範本沒有的欄'];
     checks.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
     return { items, fills, checks, filled };
 }
@@ -290,11 +292,23 @@ async function ps_buildFill() {
     return wb.xlsx.writeBuffer();
 }
 
+// 接續貼上：同一份檔案裡整列內容都相同的列（同一基金底下才比）；可能真的有兩筆，所以照貼、只提醒
+function ps_dupRows(f) {
+    const seen = new Map(), cols = Object.values(f.cmap.map);
+    f.rows.forEach(r => {
+        const v = cols.map(c => { const x = f.ws.getRow(r).getCell(c); return ps_slave(x) ? '' : ps_isFormula(x.value) ? String(x.value.result ?? '') : ps_cellText(x); });
+        if (v.filter(Boolean).length < 2) return; // 只有名稱的標題列不算
+        const k = JSON.stringify([f.fundOf?.get(r) || '', v]);
+        seen.set(k, [...(seen.get(k) || []), r]);
+    });
+    return [...seen.values()].filter(rs => rs.length > 1).map(rs => ['同一份檔案有重複列', ps_cellText(f.ws.getRow(rs[0]).getCell(f.cmap.key)), f.file, `第 ${rs.join('、')} 列內容相同，都有貼上，請確認是不是重複`]);
+}
+
 // 接續貼上的查對：檔名認不出機關、沒有列可貼
 const ps_stackChecks = () => [...ps_orderChecks(), ...ps_files.filter(f => !f.tpl).flatMap(f => [
     ...(f.cmap.key ? [] : [['找不到名稱欄', ps_keyLabel(), f.file, '這份沒有貼入，請確認表頭']]),
     ...f.cmap.extra.map(t => ['範本沒有的欄', t, f.file, '未貼入']),
-    ...(f.cmap.key ? ps_hiddenChecks(f, f.rows) : []),
+    ...(f.cmap.key ? [...ps_dupRows(f), ...ps_hiddenChecks(f, f.rows)] : []),
     ...(f.owners.length === 1 || ps_order ? [] : [f.owners.length ? ['檔名含多個機關', f.owners.join('、'), f.file, f.moved ? '整份貼在手動排的位置，請確認' : new Set(f.fundOf?.values()).size > 1 ? '各基金分別貼在自己的位置，請確認' : `排在「${f.owners[0]}」的位置，請確認順序`] : ['檔名認不出機關', '', f.file, '排在最後，請確認順序']]),
     ...(f.missing ? [['找不到自己基金的列', f.owners.join('、'), f.file, '檔案裡只有別的基金，預設全部不貼，請在逐列檢查確認']] : []),
     ...(f.others?.length ? [['也填了別的基金', f.others.join('、'), f.file, `${f.others.length} 個，預設不貼，請在逐列檢查確認`]] : []),

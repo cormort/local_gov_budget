@@ -6,7 +6,7 @@
     "build:css": "npx tailwindcss -i ./src/input.css -o ./budget-style.css --minify",
     "watch:css": "npx tailwindcss -i ./src/input.css -o ./budget-style.css --watch",
     "build": "npm run build:css",
-    "test": "node form-builder.test.js && node paste.test.js"
+    "test": "node form-builder.test.js && node paste.test.js && node auto-paste.test.js"
   },
   "devDependencies": {
     "@tailwindcss/forms": "^0.5.7",

@@ -203,6 +203,18 @@ async function filled(rows) {
     await ps_t.ps_addFiles([asFile('空白範本.xlsx', await calc(all)), asFile(F[0] + '.xlsx', await calc(all.map((r, i) => i === 0 ? [r[0], 100] : r)))]);
     assert.deepStrictEqual(ps_t.ps_fillPlan().fills.map(x => x.data), [{ 2: 100 }]);
 
+    // 同一份檔案有重複列：依項目填入採第一列並提醒；第一列空白就用有填的那列，不提醒
+    const dup = async rows => { await ps_t.set(null, orgs); await ps_t.ps_addFiles([asFile('空白範本.xlsx', await hid(hh, all)), asFile(F[0] + '.xlsx', await hid(hh, [...rows, ...all.slice(1)]))]);
+        const p = ps_t.ps_fillPlan(); return [p.fills.map(x => x.data), p.checks.filter(c => c[0] === '同一份檔案有重複列').map(c => c[3])]; };
+    assert.deepStrictEqual(await dup([[F[0], 10, 9], [F[0], 5, 4]]), [[{ 2: 10, 3: 9 }], ['第 3、4 列數字不同，只採用第 3 列，沒有加總']]);
+    assert.deepStrictEqual(await dup([[F[0], 10, 9], [F[0], 10, 9]]), [[{ 2: 10, 3: 9 }], ['第 3、4 列內容相同，只採用第 3 列，沒有加總']]);
+    assert.deepStrictEqual(await dup([[F[0]], [F[0], 10, 9]]), [[{ 2: 10, 3: 9 }], []]);
+    // 接續貼上：整列相同的都貼，列在查對；同名但內容不同、只有名稱的列不算重複
+    await ps_t.set(null, orgs);
+    await ps_t.ps_addFiles([asFile(F[0] + '.xlsx', await hid(hh, [['甲案', 10, 9], ['甲案', 10, 9], ['甲案', 5, 4], ['標題'], ['標題']]))]);
+    assert.strictEqual(ps_t.files()[0].rows.length, 5);
+    assert.deepStrictEqual(ps_t.stackChecks().filter(c => c[0] === '同一份檔案有重複列').map(c => [c[1], c[3]]), [['甲案', '第 3、4 列內容相同，都有貼上，請確認是不是重複']]);
+
     // 一個基金填好幾列：基金底下的明細列各基金同名，連同所屬基金對位，也算那個基金的（不標橘）
     const dn = [F[0], '(一)業務計畫', F[1], '(一)業務計畫', F[2], F[3], F[4]];
     const det = async rows => { const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('表'); ws.addRow(['測試表']); ws.addRow(['名稱', '預算數', '決算數']);
