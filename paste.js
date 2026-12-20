@@ -157,13 +157,25 @@ function ps_candidates(f, all, picked) {
 const ps_applyDel = f => { f.rows = f.cand.filter(r => !f.del.has(r)); };
 
 // 來源檔的欄怎麼對到範本：欄數相同照位置（.ods 轉檔後表頭文字會錯位，不能靠欄名）；
-// 欄數不同（有人插欄，連最左邊也算）每一欄都依表頭文字對位，名稱欄也是 → { map: {範本欄: 來源欄}, extra: [範本沒有的欄名], key: 名稱欄或 null }
+// 欄數不同（有人插欄，連最左邊也算）每一欄都依表頭文字對位，名稱欄也是 → { map: {範本欄: 來源欄}, extra: [[範本沒有的欄名, 來源欄]], key: 名稱欄或 null }
 function ps_colMap(ws) {
     const bws = ps_base.ws, map = {}, extra = [];
     if (ws.columnCount === bws.columnCount) { for (let c = 1; c <= bws.columnCount; c++) map[c] = c; return { map, extra, key: 1 }; }
     const byHead = new Map([...ps_heads(bws)].map(([c, t]) => [t, c]));
-    ps_heads(ws).forEach((t, c) => { const tc = byHead.get(t); if (tc && !map[tc]) map[tc] = c; else extra.push(ps_label(t)); });
+    ps_heads(ws).forEach((t, c) => { const tc = byHead.get(t); if (tc && !map[tc]) map[tc] = c; else extra.push([ps_label(t), c]); });
     return { map, extra, key: map[1] || null };
+}
+// 範本沒有的欄：寫出貼入的列（rows）在這欄填了什麼，彙整的人才知道少了多少
+function ps_extraChecks(f, rows, verb) {
+    return f.cmap.extra.map(([t, c]) => {
+        const got = rows.map(r => {
+            let v = f.ws.getRow(r).getCell(c).value;
+            if (ps_isFormula(v)) v = v.result;
+            const s = typeof v === 'number' ? (v ? v.toLocaleString() : '') : v?.error ? '' : ps_cellText(f.ws.getRow(r).getCell(c)).trim().slice(0, 20);
+            return s && `${ps_cellText(f.ws.getRow(r).getCell(f.cmap.key)).trim()} ${s}`;
+        }).filter(Boolean);
+        return ['範本沒有的欄', t, f.file, got.length ? `${got.join('、')}，${verb}，請確認要不要併入` : `${verb}（貼入的列在這欄沒有資料）`];
+    });
 }
 // 回傳檔自己藏起來（範本沒藏）、但有資料的欄與列：照樣讀入，列在查對提醒確認
 function ps_hiddenChecks(f, rows, only = null) {
@@ -219,8 +231,7 @@ function ps_fillPlan() {
     // 手填格用公式填的採用檔案裡存的計算結果；只收不是 0 的數字（空白列的公式算出來是 0 或錯誤值）
     const plain = v => { if (ps_isFormula(v)) return typeof v.result === 'number' && v.result ? v.result : null; if (v == null) return null; if (v.richText) v = v.richText.map(t => t.text).join(''); return typeof v === 'string' && !v.trim() ? null : v; };
     for (const f of ps_files.filter(f => !f.tpl)) {
-        const { map: colMap, extra, key } = f.cmap;
-        extra.forEach(t => checks.push(['範本沒有的欄', t, f.file, '未採用']));
+        const { map: colMap, key } = f.cmap;
         if (!key) { checks.push(['找不到名稱欄', ps_keyLabel(), f.file, '這份沒有讀入，請確認表頭']); filled.set(f, 0); continue; }
         const rows = ps_items(f.ws, key), cols = Object.keys(colMap).map(Number).filter(c => c > 1);
         // 往下拖曳是從最上面那格複製下去：最上面那格保留，下面重複的不採用
@@ -258,6 +269,7 @@ function ps_fillPlan() {
         fills.push({ r: it.r, data: pick.data, flag: !own.length && c.map(x => x.f.file).join('、') });
         pick.used = Object.keys(pick.data).map(Number);
     });
+    ps_files.filter(f => !f.tpl).forEach(f => checks.push(...ps_extraChecks(f, items.flatMap(it => it.cands.filter(x => x.f === f && x.used).map(x => x.r)), '未採用')));
     // 隱藏欄、列：很多機關會把別人的列藏起來只看自己那列，那些不會被採用；只提醒真的填進彙總表的
     ps_files.filter(f => !f.tpl && f.cmap.key).forEach(f => {
         const used = items.flatMap(it => it.cands.filter(x => x.f === f && x.used));
@@ -309,7 +321,7 @@ function ps_dupRows(f) {
 // 接續貼上的查對：檔名認不出機關、沒有列可貼
 const ps_stackChecks = () => [...ps_orderChecks(), ...ps_files.filter(f => !f.tpl).flatMap(f => [
     ...(f.cmap.key ? [] : [['找不到名稱欄', ps_keyLabel(), f.file, '這份沒有貼入，請確認表頭']]),
-    ...f.cmap.extra.map(t => ['範本沒有的欄', t, f.file, '未貼入']),
+    ...ps_extraChecks(f, f.cmap.key ? f.rows : [], '未貼入'),
     ...(f.cmap.key ? [...ps_dupRows(f), ...ps_hiddenChecks(f, f.rows)] : []),
     ...(f.owners.length === 1 || ps_order ? [] : [f.owners.length ? ['檔名含多個機關', f.owners.join('、'), f.file, f.moved ? '整份貼在手動排的位置，請確認' : new Set(f.fundOf?.values()).size > 1 ? '各基金分別貼在自己的位置，請確認' : `排在「${f.owners[0]}」的位置，請確認順序`] : ['檔名認不出機關', '', f.file, '排在最後，請確認順序']]),
     ...(f.missing ? [['找不到自己基金的列', f.owners.join('、'), f.file, '檔案裡只有別的基金，預設全部不貼，請在逐列檢查確認']] : []),
